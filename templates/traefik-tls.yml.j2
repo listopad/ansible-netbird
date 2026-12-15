@@ -1,0 +1,9 @@
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/{{ netbird_server_cert_file }}
+        keyFile: /certs/{{ netbird_server_cert_key }}
+  certificates:
+    - certFile: /certs/{{ netbird_server_cert_file }}
+      keyFile: /certs/{{ netbird_server_cert_key }}

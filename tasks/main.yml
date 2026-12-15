@@ -1,0 +1,14 @@
+---
+- name: NetBird component is tenant or server
+  ansible.builtin.assert:
+    that: netbird_component in ['tenant', 'server']
+    fail_msg: "Задай netbird_component: tenant (API с контроллера) или server (ВМ)."
+    quiet: true
+
+- name: Configure the NetBird tenant
+  ansible.builtin.include_tasks: tenant.yml
+  when: netbird_component == 'tenant'
+
+- name: Bootstrap the NetBird server
+  ansible.builtin.include_tasks: server.yml
+  when: netbird_component == 'server'

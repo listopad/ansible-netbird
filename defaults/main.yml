@@ -1,0 +1,62 @@
+---
+netbird_component: ""
+
+netbird_domain: ""
+netbird_api_url: "{{ lookup('ansible.builtin.env', 'NETBIRD_API_URL') | default('https://' + netbird_domain, true) }}"
+netbird_api_token: "{{ lookup('ansible.builtin.env', 'NETBIRD_API_TOKEN') }}"
+netbird_management_url: "https://{{ netbird_domain }}"
+netbird_proxy_cluster: "proxy.{{ netbird_domain }}"
+
+netbird_dir: /opt/netbird
+netbird_docker_subnet: 172.30.0.0/24
+netbird_docker_gateway: 172.30.0.1
+netbird_traefik_ip: 172.30.0.10
+netbird_stun_port: 3478
+
+netbird_traefik_image: traefik:v3.7.18
+netbird_dashboard_image: netbirdio/dashboard:v2.101.0
+netbird_server_image: netbirdio/netbird-server:0.85.0
+netbird_proxy_image: netbirdio/reverse-proxy:0.85.0
+
+netbird_lockbox_name: netbird
+netbird_lockbox_keys:
+  server_auth_secret: netbird_server_auth_secret
+  server_session_cookie_key: netbird_server_session_cookie_key
+  store_encryption_key: netbird_store_encryption_key
+  proxy_token: netbird_proxy_token
+  agent_setup_key: netbird_agent_setup_key
+
+netbird_agent_hostname: "{{ inventory_hostname }}"
+
+netbird_server_cert_name: ""
+netbird_server_cert_file: server.crt
+netbird_server_cert_key: server.key
+netbird_proxy_cert_name: ""
+netbird_proxy_cert_file: proxy.crt
+netbird_proxy_cert_key: proxy.key
+
+netbird_refresh_certificates: false
+netbird_cm_tmp: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/netbird-cm-certs"
+netbird_certificate_files:
+  - cert: "{{ netbird_server_cert_name }}"
+    kind: cert
+    src: "{{ netbird_server_cert_file }}"
+    dest: "certs/{{ netbird_server_cert_file }}"
+    mode: "0644"
+  - cert: "{{ netbird_server_cert_name }}"
+    kind: key
+    src: "{{ netbird_server_cert_key }}"
+    dest: "certs/{{ netbird_server_cert_key }}"
+    mode: "0640"
+  - cert: "{{ netbird_proxy_cert_name }}"
+    kind: cert
+    src: "{{ netbird_proxy_cert_file }}"
+    dest: "proxy-wildcard/{{ netbird_proxy_cert_file }}"
+    mode: "0644"
+  - cert: "{{ netbird_proxy_cert_name }}"
+    kind: key
+    src: "{{ netbird_proxy_cert_key }}"
+    dest: "proxy-wildcard/{{ netbird_proxy_cert_key }}"
+    mode: "0640"
+
+netbird_setup_keys_file: "{{ playbook_dir }}/setup-keys.local.yml"

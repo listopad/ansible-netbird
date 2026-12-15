@@ -1,0 +1,5 @@
+---
+collections:
+  - name: git+https://github.com/netbirdio/ansible-netbird.git
+    type: git
+    version: f041e1e4eea5d9dbc183dc59fa2c96604d2e3ec7

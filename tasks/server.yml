@@ -1,0 +1,250 @@
+---
+- name: Domain is set
+  ansible.builtin.assert:
+    that: netbird_domain | length > 0
+    fail_msg: "Задай netbird_domain."
+    quiet: true
+
+- name: Bootstrap NetBird server
+  become: true
+  block:
+    - name: Read NetBird secrets from Lockbox
+      ansible.builtin.set_fact:
+        "{{ item.value }}": "{{ lookup('ansible.builtin.pipe', 'yc lockbox payload get --name ' + netbird_lockbox_name + ' --key ' + item.key) }}"
+      loop: "{{ netbird_lockbox_keys | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      no_log: true
+
+    - name: Lockbox secrets are present
+      ansible.builtin.assert:
+        that:
+          - netbird_server_auth_secret | length > 0
+          - netbird_server_session_cookie_key | length > 0
+          - netbird_store_encryption_key | length > 0
+          - netbird_proxy_token | length > 0
+          - netbird_agent_setup_key | length > 0
+        fail_msg: "В Lockbox {{ netbird_lockbox_name }} пустой ключ. Проверь yc и право lockbox.payloadViewer."
+        quiet: true
+
+    - name: Docker packages already installed
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - docker.io
+          - docker-compose-v2
+          - curl
+          - ca-certificates
+      register: netbird_docker_pkgs
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - curl
+          - ca-certificates
+        state: present
+        update_cache: "{{ netbird_docker_pkgs.rc != 0 }}"
+
+    - name: NetBird directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ netbird_dir }}", mode: "0755" }
+        - { path: "{{ netbird_dir }}/certs", mode: "0700" }
+        - { path: "{{ netbird_dir }}/traefik-dynamic", mode: "0755" }
+        - { path: "{{ netbird_dir }}/proxy-wildcard", mode: "0755" }
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Render server config
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ netbird_dir }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: docker-compose.yml.j2, dest: docker-compose.yml, mode: "0644" }
+        - { src: dashboard.env.j2, dest: dashboard.env, mode: "0644" }
+        - { src: traefik-tls.yml.j2, dest: traefik-dynamic/tls.yml, mode: "0644" }
+      loop_control:
+        label: "{{ item.dest }}"
+      register: netbird_public_configs
+
+    - name: Render server secrets
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ netbird_dir }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: config.yaml.j2, dest: config.yaml, mode: "0600" }
+        - { src: proxy.env.j2, dest: proxy.env, mode: "0600" }
+      loop_control:
+        label: "{{ item.dest }}"
+      register: netbird_secret_configs
+      no_log: true
+
+    - name: Certificates that have a Certificate Manager name
+      ansible.builtin.set_fact:
+        netbird_managed_certs: "{{ netbird_certificate_files | rejectattr('cert', 'equalto', '') | list }}"
+
+    - name: Stat certificate files on the VM
+      ansible.builtin.stat:
+        path: "{{ netbird_dir }}/{{ item.dest }}"
+      loop: "{{ netbird_managed_certs }}"
+      loop_control:
+        label: "{{ item.dest }}"
+      register: netbird_cert_stat
+      when: netbird_managed_certs | length > 0
+
+    - name: Refresh every certificate
+      ansible.builtin.set_fact:
+        netbird_certs_to_fetch: "{{ netbird_managed_certs | map(attribute='cert') | unique | list }}"
+      when:
+        - netbird_refresh_certificates | bool
+        - netbird_managed_certs | length > 0
+
+    - name: Certificates missing on the VM
+      ansible.builtin.set_fact:
+        netbird_certs_to_fetch: "{{ netbird_cert_stat.results | rejectattr('stat.exists') | map(attribute='item.cert') | unique | list }}"
+      when:
+        - not netbird_refresh_certificates | bool
+        - netbird_managed_certs | length > 0
+
+    - name: Install missing certificates
+      when: netbird_certs_to_fetch | default([]) | length > 0
+      block:
+        - name: Temp directory for certificates on the controller
+          ansible.builtin.file:
+            path: "{{ netbird_cm_tmp }}"
+            state: directory
+            mode: "0700"
+          delegate_to: localhost
+          become: false
+
+        - name: Download certificates from Certificate Manager
+          vars:
+            spec_files: "{{ netbird_certificate_files | selectattr('cert', 'equalto', item) | list }}"
+            cert_src: "{{ (spec_files | selectattr('kind', 'equalto', 'cert') | first).src }}"
+            key_src: "{{ (spec_files | selectattr('kind', 'equalto', 'key') | first).src }}"
+          ansible.builtin.command:
+            argv:
+              - yc
+              - certificate-manager
+              - certificate
+              - content
+              - --name
+              - "{{ item }}"
+              - --chain
+              - "{{ netbird_cm_tmp }}/{{ cert_src }}"
+              - --key
+              - "{{ netbird_cm_tmp }}/{{ key_src }}"
+          loop: "{{ netbird_certs_to_fetch }}"
+          loop_control:
+            label: "{{ item }}"
+          delegate_to: localhost
+          become: false
+          no_log: true
+
+        - name: Copy certificates to the VM
+          ansible.builtin.copy:
+            src: "{{ netbird_cm_tmp }}/{{ item.src }}"
+            dest: "{{ netbird_dir }}/{{ item.dest }}"
+            mode: "{{ item.mode }}"
+          loop: "{{ netbird_certificate_files | selectattr('cert', 'in', netbird_certs_to_fetch) }}"
+          loop_control:
+            label: "{{ item.dest }}"
+          no_log: true
+      always:
+        - name: Remove certificates from the controller
+          ansible.builtin.file:
+            path: "{{ netbird_cm_tmp }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          when: netbird_certs_to_fetch | default([]) | length > 0
+
+    - name: Start the NetBird stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ netbird_dir }}"
+        state: present
+        recreate: "{{ 'always' if (netbird_public_configs.changed or netbird_secret_configs.changed) else 'auto' }}"
+
+    - name: Apt keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: NetBird apt key present
+      ansible.builtin.stat:
+        path: /etc/apt/keyrings/netbird.asc
+      register: netbird_apt_key_stat
+
+    - name: Install NetBird apt key
+      ansible.builtin.get_url:
+        url: https://pkgs.netbird.io/debian/public.key
+        dest: /etc/apt/keyrings/netbird.asc
+        mode: "0644"
+      when: not netbird_apt_key_stat.stat.exists
+
+    - name: NetBird apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/netbird.asc] https://pkgs.netbird.io/debian stable main"
+        filename: netbird
+        state: present
+
+    - name: NetBird agent package already installed
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - netbird
+      register: netbird_agent_pkg
+      changed_when: false
+      failed_when: false
+
+    - name: Install the NetBird agent
+      ansible.builtin.apt:
+        name: netbird
+        state: present
+        update_cache: "{{ netbird_agent_pkg.rc != 0 }}"
+
+    - name: Read NetBird agent status
+      ansible.builtin.command: netbird status --json
+      register: netbird_agent_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Connect the host agent
+      ansible.builtin.command:
+        argv:
+          - netbird
+          - up
+          - --management-url
+          - "{{ netbird_management_url }}:443"
+          - --setup-key
+          - "{{ netbird_agent_setup_key }}"
+          - --hostname
+          - "{{ netbird_agent_hostname }}"
+      when: >
+        netbird_agent_status.rc != 0 or
+        not (netbird_agent_status.stdout | from_json).management.connected
+      no_log: true
+
+    - name: Management API answers
+      ansible.builtin.uri:
+        url: "{{ netbird_management_url }}/api/instance"
+        status_code: [200, 401, 403]
+      delegate_to: localhost
+      become: false
+      register: netbird_api_smoke
+      retries: 5
+      delay: 10
+      until: netbird_api_smoke.status is defined
