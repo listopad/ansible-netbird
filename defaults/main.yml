@@ -1,5 +1,6 @@
 ---
 netbird_component: ""
+netbird_install_docker: true
 
 netbird_domain: ""
 netbird_api_url: "{{ lookup('ansible.builtin.env', 'NETBIRD_API_URL') | default('https://' + netbird_domain, true) }}"

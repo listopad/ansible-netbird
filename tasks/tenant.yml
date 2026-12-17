@@ -43,35 +43,74 @@
 
     - name: Groups
       community.ansible_netbird.netbird_group:
-        group_id: "{{ item.id }}"
+        group_id: "{{ item.id | default(omit) }}"
         name: "{{ item.name }}"
-        peers: "{{ item.peers | default(omit) }}"  # нет ключа peers — состав группы не трогаем
+        peers: "{{ item.peers | default(omit) }}"
         state: present
       loop: "{{ netbird_groups | default([]) }}"
       loop_control:
         label: "{{ item.name }}"
 
+    - name: Read groups after sync
+      community.ansible_netbird.netbird_info:
+        resource: groups
+      register: netbird_current_groups
+
+    - name: Map group names to IDs
+      ansible.builtin.set_fact:
+        netbird_group_id_by_name: >-
+          {{ dict(netbird_current_groups.data | map(attribute='name') | zip(netbird_current_groups.data | map(attribute='id')))
+             | combine(dict(netbird_current_groups.data | map(attribute='id') | zip(netbird_current_groups.data | map(attribute='id')))) }}
+
     - name: Policies
+      vars:
+        resolved_rules_json: >-
+          {% set out = [] -%}
+          {% for r in item.rules -%}
+            {% set srcs = [] -%}
+            {% for s in r.sources | default([]) -%}
+              {% set _ = srcs.append(netbird_group_id_by_name.get(s, s)) -%}
+            {% endfor -%}
+            {% set dsts = [] -%}
+            {% for d in r.destinations | default([]) -%}
+              {% set _ = dsts.append(netbird_group_id_by_name.get(d, d)) -%}
+            {% endfor -%}
+            {% set _ = out.append(r | combine({'sources': srcs, 'destinations': dsts})) -%}
+          {% endfor -%}
+          {{ out | to_json }}
       community.ansible_netbird.netbird_policy:
-        policy_id: "{{ item.id }}"
+        policy_id: "{{ item.id | default(omit) }}"
         name: "{{ item.name }}"
         description: "{{ item.description }}"
         enabled: true
-        rules: "{{ item.rules }}"
+        rules: "{{ resolved_rules_json | from_json }}"
         state: present
       loop: "{{ netbird_policies | default([]) }}"
       loop_control:
         label: "{{ item.name }}"
 
     - name: Routes
+      vars:
+        resolved_peer_groups_json: >-
+          {% set out = [] -%}
+          {% for g in item.peer_groups | default([]) -%}
+            {% set _ = out.append(netbird_group_id_by_name.get(g, g)) -%}
+          {% endfor -%}
+          {{ out | to_json }}
+        resolved_groups_json: >-
+          {% set out = [] -%}
+          {% for g in item.groups | default([]) -%}
+            {% set _ = out.append(netbird_group_id_by_name.get(g, g)) -%}
+          {% endfor -%}
+          {{ out | to_json }}
       community.ansible_netbird.netbird_route:
-        route_id: "{{ item.id }}"
+        route_id: "{{ item.id | default(omit) }}"
         network_id: "{{ item.network_id }}"
         description: "{{ item.description }}"
         network: "{{ item.network | default(omit) }}"
         domains: "{{ item.domains | default(omit) }}"
-        peer_groups: "{{ item.peer_groups }}"
-        groups: "{{ item.groups }}"
+        peer_groups: "{{ resolved_peer_groups_json | from_json }}"
+        groups: "{{ resolved_groups_json | from_json }}"
         metric: "{{ item.metric }}"
         masquerade: "{{ item.masquerade }}"
         enabled: "{{ item.enabled }}"
@@ -88,16 +127,23 @@
         state: present
 
     - name: DNS nameserver groups
+      vars:
+        resolved_ns_groups_json: >-
+          {% set out = [] -%}
+          {% for g in item.groups | default([]) -%}
+            {% set _ = out.append(netbird_group_id_by_name.get(g, g)) -%}
+          {% endfor -%}
+          {{ out | to_json }}
       community.ansible_netbird.netbird_dns:
         resource_type: nameserver_group
-        nsgroup_id: "{{ item.id }}"
+        nsgroup_id: "{{ item.id | default(omit) }}"
         name: "{{ item.name }}"
         description: "{{ item.description }}"
         nameservers: "{{ item.nameservers }}"
         primary: "{{ item.primary }}"
         domains: "{{ item.domains }}"
         search_domains_enabled: "{{ item.search_domains_enabled }}"
-        groups: "{{ item.groups }}"
+        groups: "{{ resolved_ns_groups_json | from_json }}"
         enabled: "{{ item.enabled }}"
         state: present
       loop: "{{ netbird_nameserver_groups | default([]) }}"
@@ -122,7 +168,7 @@
 
     - name: Reverse-proxy services
       community.ansible_netbird.netbird_service:
-        service_id: "{{ item.id }}"
+        service_id: "{{ item.id | default(omit) }}"
         name: "{{ item.name }}"
         domain: "{{ item.domain }}"
         mode: http
@@ -130,7 +176,7 @@
         private: true
         pass_host_header: true
         rewrite_redirects: true
-        access_groups: ["{{ item.access_group }}"]
+        access_groups: ["{{ netbird_group_id_by_name.get(item.access_group, item.access_group) }}"]
         targets:
           - target_id: "{{ netbird_proxy_target_id | default('') }}"
             target_type: cluster
@@ -152,7 +198,7 @@
         netbird_timeout_targets: "{{ netbird_timeout_targets | default([]) + [target] }}"
       vars:
         target:
-          id: "{{ item.service.id | default(item.item.id) }}"
+          id: "{{ item.service.id | default(item.item.id | default('')) }}"
           domain: "{{ item.item.domain }}"
           request_timeout: "{{ item.item.request_timeout }}"
       loop: "{{ netbird_services_result.results | default([]) if netbird_services_result is defined else [] }}"
@@ -208,13 +254,20 @@
           no_log: true
 
     - name: Setup keys
+      vars:
+        resolved_auto_groups_json: >-
+          {% set out = [] -%}
+          {% for g in item.auto_groups | default([]) -%}
+            {% set _ = out.append(netbird_group_id_by_name.get(g, g)) -%}
+          {% endfor -%}
+          {{ out | to_json }}
       community.ansible_netbird.netbird_setup_key:
         name: "{{ item.name }}"
         key_type: "{{ item.key_type }}"
         expires_in: "{{ item.expires_in }}"
         usage_limit: "{{ item.usage_limit }}"
         ephemeral: "{{ item.ephemeral }}"
-        auto_groups: "{{ item.auto_groups }}"
+        auto_groups: "{{ resolved_auto_groups_json | from_json }}"
         rotate_when_invalid: true
         state: present
       loop: "{{ netbird_setup_keys | default([]) }}"
