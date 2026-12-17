@@ -1,3 +1,10 @@
+{% if netbird_traefik_acme | bool %}
+tcp:
+  serversTransports:
+    pp-v2:
+      proxyProtocol:
+        version: 2
+{% else %}
 tls:
   stores:
     default:
@@ -7,3 +14,4 @@ tls:
   certificates:
     - certFile: /certs/{{ netbird_server_cert_file }}
       keyFile: /certs/{{ netbird_server_cert_key }}
+{% endif %}

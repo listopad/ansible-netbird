@@ -8,6 +8,14 @@ netbird_management_url: "https://{{ netbird_domain }}"
 netbird_proxy_cluster: "proxy.{{ netbird_domain }}"
 
 netbird_dir: /opt/netbird
+netbird_letsencrypt_dir: "{{ netbird_dir }}/letsencrypt"
+netbird_traefik_dynamic_dir: "{{ netbird_dir }}/traefik-dynamic"
+netbird_certs_dir: "{{ netbird_dir }}/certs"
+netbird_data_dir: "{{ netbird_dir }}/data"
+netbird_server_config: "{{ netbird_dir }}/config.yaml"
+netbird_proxy_certs_dir: "{{ netbird_dir }}/proxy-certs"
+netbird_proxy_data_dir: "{{ netbird_dir }}/proxy-data"
+netbird_proxy_wildcard_dir: "{{ netbird_dir }}/proxy-wildcard"
 netbird_docker_subnet: 172.30.0.0/24
 netbird_docker_gateway: 172.30.0.1
 netbird_traefik_ip: 172.30.0.10
@@ -28,6 +36,9 @@ netbird_lockbox_keys:
 
 netbird_agent_hostname: "{{ inventory_hostname }}"
 
+netbird_traefik_acme: false
+netbird_traefik_acme_email: ""
+
 netbird_server_cert_name: ""
 netbird_server_cert_file: server.crt
 netbird_server_cert_key: server.key
@@ -41,22 +52,22 @@ netbird_certificate_files:
   - cert: "{{ netbird_server_cert_name }}"
     kind: cert
     src: "{{ netbird_server_cert_file }}"
-    dest: "certs/{{ netbird_server_cert_file }}"
+    dest: "{{ netbird_certs_dir }}/{{ netbird_server_cert_file }}"
     mode: "0644"
   - cert: "{{ netbird_server_cert_name }}"
     kind: key
     src: "{{ netbird_server_cert_key }}"
-    dest: "certs/{{ netbird_server_cert_key }}"
+    dest: "{{ netbird_certs_dir }}/{{ netbird_server_cert_key }}"
     mode: "0640"
   - cert: "{{ netbird_proxy_cert_name }}"
     kind: cert
     src: "{{ netbird_proxy_cert_file }}"
-    dest: "proxy-wildcard/{{ netbird_proxy_cert_file }}"
+    dest: "{{ netbird_proxy_wildcard_dir }}/{{ netbird_proxy_cert_file }}"
     mode: "0644"
   - cert: "{{ netbird_proxy_cert_name }}"
     kind: key
     src: "{{ netbird_proxy_cert_key }}"
-    dest: "proxy-wildcard/{{ netbird_proxy_cert_key }}"
+    dest: "{{ netbird_proxy_wildcard_dir }}/{{ netbird_proxy_cert_key }}"
     mode: "0640"
 
 netbird_setup_keys_file: "{{ playbook_dir }}/setup-keys.local.yml"

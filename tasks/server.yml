@@ -49,6 +49,7 @@
           - ca-certificates
         state: present
         update_cache: "{{ netbird_docker_pkgs.rc != 0 }}"
+      when: netbird_install_docker
 
     - name: NetBird directories
       ansible.builtin.file:
@@ -57,21 +58,25 @@
         mode: "{{ item.mode }}"
       loop:
         - { path: "{{ netbird_dir }}", mode: "0755" }
-        - { path: "{{ netbird_dir }}/certs", mode: "0700" }
-        - { path: "{{ netbird_dir }}/traefik-dynamic", mode: "0755" }
-        - { path: "{{ netbird_dir }}/proxy-wildcard", mode: "0755" }
+        - { path: "{{ netbird_certs_dir }}", mode: "0700" }
+        - { path: "{{ netbird_traefik_dynamic_dir }}", mode: "0755" }
+        - { path: "{{ netbird_proxy_wildcard_dir }}", mode: "0755" }
+        - { path: "{{ netbird_letsencrypt_dir }}", mode: "0755" }
+        - { path: "{{ netbird_data_dir }}", mode: "0700" }
+        - { path: "{{ netbird_proxy_certs_dir }}", mode: "0700" }
+        - { path: "{{ netbird_proxy_data_dir }}", mode: "0700" }
       loop_control:
         label: "{{ item.path }}"
 
     - name: Render server config
       ansible.builtin.template:
         src: "{{ item.src }}"
-        dest: "{{ netbird_dir }}/{{ item.dest }}"
+        dest: "{{ item.dest }}"
         mode: "{{ item.mode }}"
       loop:
-        - { src: docker-compose.yml.j2, dest: docker-compose.yml, mode: "0644" }
-        - { src: dashboard.env.j2, dest: dashboard.env, mode: "0644" }
-        - { src: traefik-tls.yml.j2, dest: traefik-dynamic/tls.yml, mode: "0644" }
+        - { src: docker-compose.yml.j2, dest: "{{ netbird_dir }}/docker-compose.yml", mode: "0644" }
+        - { src: dashboard.env.j2, dest: "{{ netbird_dir }}/dashboard.env", mode: "0644" }
+        - { src: traefik-tls.yml.j2, dest: "{{ netbird_traefik_dynamic_dir }}/tls.yml", mode: "0644" }
       loop_control:
         label: "{{ item.dest }}"
       register: netbird_public_configs
@@ -79,23 +84,29 @@
     - name: Render server secrets
       ansible.builtin.template:
         src: "{{ item.src }}"
-        dest: "{{ netbird_dir }}/{{ item.dest }}"
+        dest: "{{ item.dest }}"
         mode: "{{ item.mode }}"
       loop:
-        - { src: config.yaml.j2, dest: config.yaml, mode: "0600" }
-        - { src: proxy.env.j2, dest: proxy.env, mode: "0600" }
+        - { src: config.yaml.j2, dest: "{{ netbird_server_config }}", mode: "0600" }
+        - { src: proxy.env.j2, dest: "{{ netbird_dir }}/proxy.env", mode: "0600" }
       loop_control:
         label: "{{ item.dest }}"
       register: netbird_secret_configs
       no_log: true
 
+    - name: Skip Certificate Manager when Traefik gets the certificates
+      when: netbird_traefik_acme | bool
+      ansible.builtin.set_fact:
+        netbird_managed_certs: []
+
     - name: Certificates that have a Certificate Manager name
+      when: not netbird_traefik_acme | bool
       ansible.builtin.set_fact:
         netbird_managed_certs: "{{ netbird_certificate_files | rejectattr('cert', 'equalto', '') | list }}"
 
     - name: Stat certificate files on the VM
       ansible.builtin.stat:
-        path: "{{ netbird_dir }}/{{ item.dest }}"
+        path: "{{ item.dest }}"
       loop: "{{ netbird_managed_certs }}"
       loop_control:
         label: "{{ item.dest }}"
@@ -154,7 +165,7 @@
         - name: Copy certificates to the VM
           ansible.builtin.copy:
             src: "{{ netbird_cm_tmp }}/{{ item.src }}"
-            dest: "{{ netbird_dir }}/{{ item.dest }}"
+            dest: "{{ item.dest }}"
             mode: "{{ item.mode }}"
           loop: "{{ netbird_certificate_files | selectattr('cert', 'in', netbird_certs_to_fetch) }}"
           loop_control:
@@ -168,6 +179,20 @@
           delegate_to: localhost
           become: false
           when: netbird_certs_to_fetch | default([]) | length > 0
+
+    - name: Reverse proxy can store its Let's Encrypt certificates
+      when: netbird_traefik_acme | bool
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "1000"
+        group: "1000"
+        mode: "0750"
+      loop:
+        - "{{ netbird_proxy_certs_dir }}"
+        - "{{ netbird_proxy_data_dir }}"
+      loop_control:
+        label: "{{ item }}"
 
     - name: Start the NetBird stack
       community.docker.docker_compose_v2:
@@ -239,12 +264,28 @@
       no_log: true
 
     - name: Management API answers
-      ansible.builtin.uri:
-        url: "{{ netbird_management_url }}/api/instance"
-        status_code: [200, 401, 403]
-      delegate_to: localhost
-      become: false
-      register: netbird_api_smoke
-      retries: 5
-      delay: 10
-      until: netbird_api_smoke.status is defined
+      block:
+        - name: Management API answers
+          ansible.builtin.uri:
+            url: "{{ netbird_management_url }}/api/instance"
+            status_code: [200, 401, 403]
+          delegate_to: localhost
+          become: false
+          register: netbird_api_smoke
+          retries: 18
+          delay: 10
+          until: netbird_api_smoke.status | default(0) in [200, 401, 403]
+      rescue:
+        - name: Read Traefik logs
+          ansible.builtin.command:
+            argv: [docker, logs, --tail, "120", netbird-traefik]
+          register: netbird_traefik_logs
+          changed_when: false
+          failed_when: false
+
+        - name: Management API did not answer
+          ansible.builtin.fail:
+            msg: |-
+              {{ ansible_failed_result.msg | default('Management API did not answer') }}
+              {{ netbird_traefik_logs.stderr | default('') }}
+              {{ netbird_traefik_logs.stdout | default('') }}
